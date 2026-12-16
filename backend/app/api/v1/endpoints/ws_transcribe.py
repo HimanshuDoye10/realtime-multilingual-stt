@@ -1,7 +1,9 @@
 """Real-time WebSocket endpoint for streaming multilingual speech-to-text."""
 
+import asyncio
 import json
 import logging
+from contextlib import suppress
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -36,7 +38,8 @@ router = APIRouter(tags=["WebSocket Transcription"])
 
 async def _safe_send_json(websocket: WebSocket, payload: dict[str, Any]) -> None:
     if websocket.client_state == WebSocketState.CONNECTED:
-        await websocket.send_json(payload)
+        with suppress(WebSocketDisconnect, RuntimeError):
+            await websocket.send_json(payload)
 
 
 async def _persist_outcome(
@@ -77,7 +80,7 @@ def _session_started_payload(session: RealtimeTranscriptionSession) -> dict[str,
 
 @router.websocket("/ws/transcribe")
 async def websocket_transcribe(websocket: WebSocket) -> None:
-    """Stream live audio frames over WebSocket and emit real-time transcriptions."""
+    """Stream live audio frames over WebSocket without blocking ping/receive loops."""
     settings: Settings = websocket.app.state.settings
     stt_provider: STTProvider | None = getattr(websocket.app.state, "stt_provider", None)
     db_manager: DatabaseManager | None = getattr(websocket.app.state, "db", None)
@@ -100,6 +103,63 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
 
     should_save_on_exit = session.auto_save
     finalized = False
+    stop_worker = False
+    infer_event = asyncio.Event()
+    send_lock = asyncio.Lock()
+
+    async def send_event(payload: dict[str, Any]) -> None:
+        async with send_lock:
+            await _safe_send_json(websocket, payload)
+
+    async def inference_worker() -> None:
+        nonlocal finalized
+        while not stop_worker:
+            await infer_event.wait()
+            infer_event.clear()
+            if stop_worker:
+                break
+            try:
+                partial_payload = await session.run_pending_transcription()
+                if partial_payload is not None:
+                    partial_evt = WSPartialTranscriptEvent.model_validate(partial_payload)
+                    await send_event(partial_evt.model_dump(mode="json"))
+            except STTUnavailableError as exc:
+                err = WSErrorEvent(
+                    session_id=session.session_id,
+                    code=exc.code,
+                    message=exc.message,
+                    recoverable=False,
+                )
+                await send_event(err.model_dump(mode="json"))
+                finalized = True
+                if websocket.client_state == WebSocketState.CONNECTED:
+                    await websocket.close(code=1011)
+                break
+            except AppError as exc:
+                err = WSErrorEvent(
+                    session_id=session.session_id,
+                    code=exc.code,
+                    message=exc.message,
+                    recoverable=True,
+                )
+                await send_event(err.model_dump(mode="json"))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "Unexpected STT worker error (session=%s): %s",
+                    session.session_id,
+                    exc,
+                )
+                err = WSErrorEvent(
+                    session_id=session.session_id,
+                    code="STT_PROCESSING_ERROR",
+                    message="Speech-to-text processing encountered an unexpected error.",
+                    recoverable=True,
+                )
+                await send_event(err.model_dump(mode="json"))
+
+    worker_task = asyncio.create_task(inference_worker())
 
     try:
         while True:
@@ -121,7 +181,7 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                         message="Control message must be valid JSON.",
                         recoverable=True,
                     )
-                    await _safe_send_json(websocket, err.model_dump(mode="json"))
+                    await send_event(err.model_dump(mode="json"))
                     continue
 
                 if cmd_type == "start":
@@ -135,7 +195,7 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                             auto_save=start_cmd.auto_save,
                         )
                         should_save_on_exit = start_cmd.auto_save
-                        await _safe_send_json(websocket, _session_started_payload(session))
+                        await send_event(_session_started_payload(session))
                     except ValidationError as exc:
                         err = WSErrorEvent(
                             session_id=session.session_id,
@@ -143,16 +203,13 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                             message=f"Invalid start configuration: {exc.errors()[0]['msg']}",
                             recoverable=True,
                         )
-                        await _safe_send_json(websocket, err.model_dump(mode="json"))
+                        await send_event(err.model_dump(mode="json"))
                     continue
 
                 if cmd_type == "ping":
                     try:
                         WSPingMessage.model_validate(payload)
-                        await _safe_send_json(
-                            websocket,
-                            WSPongEvent().model_dump(mode="json"),
-                        )
+                        await send_event(WSPongEvent().model_dump(mode="json"))
                     except ValidationError:
                         err = WSErrorEvent(
                             session_id=session.session_id,
@@ -160,7 +217,7 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                             message="Invalid ping payload.",
                             recoverable=True,
                         )
-                        await _safe_send_json(websocket, err.model_dump(mode="json"))
+                        await send_event(err.model_dump(mode="json"))
                     continue
 
                 if cmd_type == "stop":
@@ -173,8 +230,12 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                             message="Invalid stop command payload.",
                             recoverable=True,
                         )
-                        await _safe_send_json(websocket, err.model_dump(mode="json"))
+                        await send_event(err.model_dump(mode="json"))
                         continue
+
+                    stop_worker = True
+                    infer_event.set()
+                    await worker_task
 
                     save_requested = (
                         stop_cmd.save if stop_cmd.save is not None else session.auto_save
@@ -190,18 +251,17 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                         segments=outcome.segments,
                         duration_seconds=outcome.duration_seconds,
                     )
-                    await _safe_send_json(websocket, final_evt.model_dump(mode="json"))
+                    await send_event(final_evt.model_dump(mode="json"))
 
                     if save_requested and outcome.full_text.strip():
                         saved = await _persist_outcome(db_manager, session, outcome)
                         if saved is not None:
-                            await _safe_send_json(
-                                websocket,
+                            await send_event(
                                 {
                                     "type": WSSavedEvent.model_fields["type"].default,
                                     "session_id": session.session_id,
                                     "transcription": saved,
-                                },
+                                }
                             )
 
                     await websocket.close(code=1000)
@@ -213,31 +273,21 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                     message=f"Unsupported control message type: '{cmd_type}'.",
                     recoverable=True,
                 )
-                await _safe_send_json(websocket, err.model_dump(mode="json"))
+                await send_event(err.model_dump(mode="json"))
                 continue
 
             if message.get("bytes") is not None:
                 chunk: bytes = message["bytes"]
                 try:
-                    partial_payload = await session.process_audio_chunk(chunk)
-                    if partial_payload is not None:
-                        partial_evt = WSPartialTranscriptEvent.model_validate(partial_payload)
-                        await _safe_send_json(websocket, partial_evt.model_dump(mode="json"))
-                except STTUnavailableError as exc:
-                    err = WSErrorEvent(
-                        session_id=session.session_id,
-                        code=exc.code,
-                        message=exc.message,
-                        recoverable=False,
-                    )
-                    await _safe_send_json(websocket, err.model_dump(mode="json"))
-                    await websocket.close(code=1011)
-                    finalized = True
-                    break
+                    committed_snapshot, should_infer = session.ingest_audio_chunk(chunk)
+                    if committed_snapshot is not None:
+                        partial_evt = WSPartialTranscriptEvent.model_validate(committed_snapshot)
+                        await send_event(partial_evt.model_dump(mode="json"))
+                    if should_infer:
+                        infer_event.set()
                 except AppError as exc:
                     recoverable = exc.status_code != 413 or (
-                        session.total_duration_seconds
-                        <= settings.MAX_SESSION_DURATION_SECONDS
+                        session.total_duration_seconds <= settings.MAX_SESSION_DURATION_SECONDS
                     )
                     err = WSErrorEvent(
                         session_id=session.session_id,
@@ -245,20 +295,22 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                         message=exc.message,
                         recoverable=recoverable,
                     )
-                    await _safe_send_json(websocket, err.model_dump(mode="json"))
+                    await send_event(err.model_dump(mode="json"))
                     if not recoverable:
+                        stop_worker = True
+                        infer_event.set()
+                        await worker_task
                         outcome = await session.finalize()
                         finalized = True
                         if should_save_on_exit and outcome.full_text.strip():
                             saved = await _persist_outcome(db_manager, session, outcome)
                             if saved is not None:
-                                await _safe_send_json(
-                                    websocket,
+                                await send_event(
                                     {
                                         "type": "saved",
                                         "session_id": session.session_id,
                                         "transcription": saved,
-                                    },
+                                    }
                                 )
                         await websocket.close(code=1009)
                         break
@@ -273,10 +325,16 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
             message="An unexpected streaming error occurred.",
             recoverable=False,
         )
-        await _safe_send_json(websocket, err.model_dump(mode="json"))
+        await send_event(err.model_dump(mode="json"))
         if websocket.client_state == WebSocketState.CONNECTED:
             await websocket.close(code=1011)
     finally:
+        stop_worker = True
+        if not worker_task.done():
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
+
         if not finalized and should_save_on_exit:
             try:
                 outcome = await session.finalize()

@@ -1,5 +1,6 @@
 """Stateful manager for a single real-time multilingual transcription session."""
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 
@@ -83,6 +84,7 @@ class RealtimeTranscriptionSession:
         self._interim_segments: list[STTSegment] = []
         self._interim_languages: list[str] = []
         self._silence_duration_seconds: float = 0.0
+        self._infer_lock = asyncio.Lock()
 
     @property
     def total_duration_seconds(self) -> float:
@@ -175,8 +177,11 @@ class RealtimeTranscriptionSession:
             "rms": round(self._buffer.last_rms, 5),
         }
 
-    async def process_audio_chunk(self, chunk: bytes) -> dict[str, object] | None:
-        """Ingest one audio frame and return a partial event dict when ready."""
+    def ingest_audio_chunk(self, chunk: bytes) -> tuple[dict[str, object] | None, bool]:
+        """Validate, decode, and buffer one audio frame without blocking on STT.
+
+        Returns `(committed_snapshot_or_none, should_run_stt)`.
+        """
         samples = self._decode_chunk(chunk)
         rms = self._buffer.append_samples(samples)
         chunk_seconds = samples.size / float(self.sample_rate)
@@ -192,62 +197,78 @@ class RealtimeTranscriptionSession:
         else:
             self._silence_duration_seconds = 0.0
 
-        # Commit finished utterance on natural speech pause or long rolling buffer
-        if self._interim_text:
+        # Commit finished utterance when inference is idle on natural pause or long window
+        if self._interim_text and not self._infer_lock.locked():
             if self._silence_duration_seconds >= self.PAUSE_COMMIT_SECONDS:
                 self._commit_current_interim(keep_tail_seconds=0.0)
-                return self.current_snapshot()
+                return self.current_snapshot(), False
             if self._buffer.window_duration_seconds >= self.MAX_ACTIVE_WINDOW_SECONDS:
                 self._commit_current_interim(keep_tail_seconds=0.25)
-                return self.current_snapshot()
+                return self.current_snapshot(), False
 
-        if not self._buffer.should_emit_partial():
-            return None
+        return None, self._buffer.should_emit_partial()
 
-        window_audio, offset = self._buffer.get_window_audio()
-        result = await self.stt_provider.transcribe_audio(
-            window_audio,
-            sample_rate=self.sample_rate,
-            language=self.language,
-            is_final=False,
-        )
-        self._buffer.mark_processed()
+    async def run_pending_transcription(self) -> dict[str, object] | None:
+        """Run one non-blocking STT inference pass on the buffered window if due."""
+        async with self._infer_lock:
+            if not self._buffer.should_emit_partial():
+                return None
 
-        if result.text:
-            self._interim_text = result.text
-            self._interim_segments = self._offset_segments(result, offset)
-            self._interim_languages = result.detected_languages
+            window_audio, offset = self._buffer.get_window_audio()
+            self._buffer.mark_processed()
 
-        return self.current_snapshot()
-
-    async def finalize(self) -> SessionOutcome:
-        """Run final STT pass on remaining buffered audio and return merged output."""
-        window_audio, offset = self._buffer.get_window_audio()
-        min_final_samples = int(self.sample_rate * 0.2)
-
-        if window_audio.size >= min_final_samples and (
-            np.sqrt(np.mean(np.square(window_audio, dtype=np.float64)))
-            >= self.settings.SILENCE_RMS_THRESHOLD * 0.5
-        ):
             result = await self.stt_provider.transcribe_audio(
                 window_audio,
                 sample_rate=self.sample_rate,
                 language=self.language,
-                is_final=True,
+                is_final=False,
             )
+
             if result.text:
                 self._interim_text = result.text
                 self._interim_segments = self._offset_segments(result, offset)
                 self._interim_languages = result.detected_languages
 
-        self._commit_current_interim(keep_tail_seconds=0.0)
-        full_text = " ".join(self._committed_parts).strip()
+            return self.current_snapshot()
 
-        return SessionOutcome(
-            full_text=full_text,
-            primary_language=_resolve_primary_language(self._detected_languages),
-            detected_languages=list(self._detected_languages),
-            segments=[seg.to_dict() for seg in self._committed_segments],
-            duration_seconds=round(self._buffer.total_duration_seconds, 3),
-            provider=self.stt_provider.provider_name,
-        )
+    async def process_audio_chunk(self, chunk: bytes) -> dict[str, object] | None:
+        """Ingest one audio frame and run STT inline when due."""
+        committed_snapshot, should_infer = self.ingest_audio_chunk(chunk)
+        if committed_snapshot is not None:
+            return committed_snapshot
+        if not should_infer:
+            return None
+        return await self.run_pending_transcription()
+
+    async def finalize(self) -> SessionOutcome:
+        """Run final STT pass on remaining buffered audio and return merged output."""
+        async with self._infer_lock:
+            window_audio, offset = self._buffer.get_window_audio()
+            min_final_samples = int(self.sample_rate * 0.2)
+
+            if window_audio.size >= min_final_samples and (
+                np.sqrt(np.mean(np.square(window_audio, dtype=np.float64)))
+                >= self.settings.SILENCE_RMS_THRESHOLD * 0.5
+            ):
+                result = await self.stt_provider.transcribe_audio(
+                    window_audio,
+                    sample_rate=self.sample_rate,
+                    language=self.language,
+                    is_final=True,
+                )
+                if result.text:
+                    self._interim_text = result.text
+                    self._interim_segments = self._offset_segments(result, offset)
+                    self._interim_languages = result.detected_languages
+
+            self._commit_current_interim(keep_tail_seconds=0.0)
+            full_text = " ".join(self._committed_parts).strip()
+
+            return SessionOutcome(
+                full_text=full_text,
+                primary_language=_resolve_primary_language(self._detected_languages),
+                detected_languages=list(self._detected_languages),
+                segments=[seg.to_dict() for seg in self._committed_segments],
+                duration_seconds=round(self._buffer.total_duration_seconds, 3),
+                provider=self.stt_provider.provider_name,
+            )
