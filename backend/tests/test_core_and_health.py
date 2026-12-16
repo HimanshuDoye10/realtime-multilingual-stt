@@ -24,7 +24,7 @@ def _make_test_settings(**overrides: Any) -> Settings:
         "DEBUG": False,
         "LOG_LEVEL": "WARNING",
         "LOG_FORMAT": "console",
-        "DATABASE_URL": "sqlite+aiosqlite:///./test.db",
+        "DATABASE_URL": "sqlite+aiosqlite:///:memory:",
     }
     defaults.update(overrides)
     return Settings.model_validate(defaults)
@@ -105,6 +105,7 @@ class TestHealthAndMiddleware:
         assert body["status"] == "ready"
         assert body["stt_provider"] == "faster_whisper"
         assert body["components"]["configuration"]["status"] == "up"
+        assert body["components"]["database"]["status"] == "up"
 
 
 class TestGlobalExceptionHandlers:

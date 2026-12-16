@@ -2,9 +2,10 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core.config import Settings, get_settings
+from app.db.session import DatabaseManager
 from app.schemas.common import ComponentStatus, HealthResponse, ReadinessResponse
 
 router = APIRouter(tags=["Health"])
@@ -30,16 +31,24 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
     summary="Readiness check for dependencies",
 )
 async def readiness_check(
+    request: Request,
     response: Response,
     settings: Settings = Depends(get_settings),
 ) -> ReadinessResponse:
-    """Report readiness of configuration and downstream dependencies."""
+    """Report readiness of configuration, database connectivity, and STT engine."""
+    db_manager: DatabaseManager | None = getattr(request.app.state, "db", None)
+    if db_manager is None:
+        db_status = ComponentStatus(status="down", detail="Database manager not initialized")
+    else:
+        ok, err_detail = await db_manager.ping()
+        db_status = ComponentStatus(
+            status="up" if ok else "down",
+            detail="Connected" if ok else (err_detail or "Database ping failed"),
+        )
+
     components: dict[str, ComponentStatus] = {
         "configuration": ComponentStatus(status="up", detail=f"env={settings.APP_ENV}"),
-        "database": ComponentStatus(
-            status="not_configured",
-            detail="Database engine wiring scheduled for Task 3",
-        ),
+        "database": db_status,
         "stt_engine": ComponentStatus(
             status="not_configured",
             detail=f"Provider '{settings.STT_PROVIDER}' scheduled for Task 5",

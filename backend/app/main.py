@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import configure_middleware
+from app.db.session import DatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,9 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage startup initialization and graceful shutdown cleanup."""
     settings: Settings = app.state.settings
+    db_manager = DatabaseManager(settings)
+    app.state.db = db_manager
+
     logger.info(
         "Starting %s v%s (env=%s, stt_provider=%s)",
         settings.APP_NAME,
@@ -26,8 +30,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.APP_ENV,
         settings.STT_PROVIDER,
     )
-    yield
-    logger.info("Shutting down %s", settings.APP_NAME)
+    try:
+        yield
+    finally:
+        await db_manager.close()
+        logger.info("Shutting down %s", settings.APP_NAME)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
