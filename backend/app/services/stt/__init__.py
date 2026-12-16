@@ -1,4 +1,4 @@
-﻿"""Speech-to-text service interfaces and provider factory exports."""
+"""Speech-to-text service interfaces and provider factory exports."""
 
 from app.services.stt.base import STTProvider, STTResult, STTSegment
 from app.services.stt.factory import create_stt_provider, get_stt_provider
