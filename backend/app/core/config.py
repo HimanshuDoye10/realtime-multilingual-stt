@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     WHISPER_DEFAULT_LANGUAGE: str = ""
     WHISPER_BEAM_SIZE: int = Field(default=2, ge=1, le=10)
     WHISPER_VAD_FILTER: bool = True
+    WHISPER_MULTILINGUAL: bool = True
+    STT_PRELOAD_ON_STARTUP: bool = False
 
     GEMINI_API_KEY: str = ""
     GEMINI_LIVE_MODEL: str = "gemini-2.0-flash-live-001"

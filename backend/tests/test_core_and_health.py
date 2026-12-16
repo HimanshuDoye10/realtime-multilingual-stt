@@ -106,6 +106,7 @@ class TestHealthAndMiddleware:
         assert body["stt_provider"] == "faster_whisper"
         assert body["components"]["configuration"]["status"] == "up"
         assert body["components"]["database"]["status"] == "up"
+        assert body["components"]["stt_engine"]["status"] == "up"
 
 
 class TestGlobalExceptionHandlers:
