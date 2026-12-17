@@ -50,7 +50,7 @@ services:
       WHISPER_VAD_FILTER: ${WHISPER_VAD_FILTER:-true}
       WHISPER_MULTILINGUAL: ${WHISPER_MULTILINGUAL:-true}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-2.0-flash-live-001}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-3.5-flash-lite}
     ports:
       - "8000:8000"
     volumes:

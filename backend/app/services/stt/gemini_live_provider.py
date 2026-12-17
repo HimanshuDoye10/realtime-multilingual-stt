@@ -95,6 +95,10 @@ class GeminiLiveProvider(STTProvider):
         extra_prompt = f" Context: {prompt}." if prompt else ""
         full_prompt = f"{MULTILINGUAL_STT_PROMPT}{hint}{extra_prompt}"
 
+        config_kwargs: dict[str, Any] = {"temperature": 0.0}
+        if "transcribe" not in self._settings.GEMINI_LIVE_MODEL.lower():
+            config_kwargs["response_mime_type"] = "application/json"
+
         try:
             response = await self._client.aio.models.generate_content(
                 model=self._settings.GEMINI_LIVE_MODEL,
@@ -102,10 +106,7 @@ class GeminiLiveProvider(STTProvider):
                     full_prompt,
                     types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
                 ],
-                config=types.GenerateContentConfig(
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                ),
+                config=types.GenerateContentConfig(**config_kwargs),
             )
             payload = self._parse_response_json(getattr(response, "text", "") or "")
         except STTUnavailableError:

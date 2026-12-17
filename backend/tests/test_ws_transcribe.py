@@ -290,6 +290,35 @@ class TestWebSocketTranscribe:
 
         await db_manager.close()
 
+    async def test_stt_error_on_stop_emits_structured_error_without_crash(
+        self, tmp_path: Path
+    ) -> None:
+        from app.core.exceptions import STTProcessingError
+
+        provider = MockMultilingualSTTProvider(fail_with=STTProcessingError("Final pass failed"))
+        app, db_manager = _build_ws_test_app(
+            tmp_path,
+            provider,
+            MIN_AUDIO_WINDOW_SECONDS=5.0,
+            TRANSCRIPTION_INTERVAL_SECONDS=5.0,
+        )
+        await _init_schema(db_manager)
+
+        with TestClient(app) as client:
+            app.state.db = db_manager
+            app.state.stt_provider = provider
+
+            with client.websocket_connect("/api/v1/ws/transcribe") as ws:
+                ws.receive_json()
+                ws.send_bytes(_pcm16_speech(0.8))
+                ws.send_json({"type": "stop", "save": True})
+                err = ws.receive_json()
+                assert err["type"] == "error"
+                assert err["code"] == "STT_PROCESSING_ERROR"
+                assert err["recoverable"] is False
+
+        await db_manager.close()
+
     async def test_stt_error_emits_structured_error_without_crash(
         self, tmp_path: Path
     ) -> None:

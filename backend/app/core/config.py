@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     STT_PRELOAD_ON_STARTUP: bool = False
 
     GEMINI_API_KEY: str = ""
-    GEMINI_LIVE_MODEL: str = "gemini-2.0-flash-live-001"
+    GEMINI_LIVE_MODEL: str = "gemini-3.5-flash-lite"
 
     # Audio Streaming & Validation Guardrails
     AUDIO_SAMPLE_RATE: int = Field(default=16000, ge=8000, le=48000)
