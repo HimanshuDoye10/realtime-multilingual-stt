@@ -2,7 +2,18 @@
 
 Production-grade web application for **real-time multilingual speech-to-text** (supporting **Hindi, English, and mixed Hindi + English / Hinglish** speech), backed by **PostgreSQL** and a full **CRUD Transcription History Dashboard**.
 
-Built with **FastAPI (WebSockets + REST)**, **SQLAlchemy 2.0 (async) + Alembic**, **self-hosted `faster-whisper`** (with an optional Gemini adapter), and **React + TypeScript + Tailwind CSS**.
+Built with **FastAPI (WebSockets + REST)**, **SQLAlchemy 2.0 (async) + Alembic**, **self-hosted `faster-whisper`** (with an optional Gemini `gemini-3.5-flash-lite` adapter), and **React + TypeScript + Tailwind CSS**.
+
+---
+
+## Live Deployment
+
+- **Frontend Web App (Vercel):** https://realtime-multilingual-stt.vercel.app/
+- **Backend API Docs (Swagger):** https://realtime-multilingual-stt-api-self.vercel.app/docs
+- **Readiness Probe:** https://realtime-multilingual-stt-api-self.vercel.app/api/v1/ready
+- **Database:** Managed PostgreSQL (Neon) with Alembic migrations
+
+> **Cloud vs. Local STT Provider:** The live Vercel deployment runs `STT_PROVIDER=gemini` (`gemini-3.5-flash-lite`) for fast serverless cold starts and low memory footprint, while local and Docker Compose deployments default to self-hosted open-source **`faster-whisper`** (`small`, `int8`, CPU).
 
 ---
 
@@ -52,7 +63,8 @@ realtime-multilingual-stt/
 │   ├── docker-entrypoint.sh
 │   ├── pyproject.toml
 │   ├── requirements.txt
-│   └── requirements-dev.txt
+│   ├── requirements-dev.txt
+│   └── uv.lock
 ├── frontend/
 │   ├── src/
 │   │   ├── api/client.ts              # Typed HTTP client & error normalization
@@ -191,12 +203,16 @@ npm run build
 
 ## Cloud Deployment Guide
 
-### Option A: Render / Railway / Fly.io + Managed PostgreSQL (Neon / Supabase)
-1. Provision a free **PostgreSQL** database on Neon or Supabase and copy its connection string as `postgresql+asyncpg://USER:PASSWORD@HOST:5432/DBNAME?ssl=require`.
-2. Deploy `backend/Dockerfile` as a Web Service:
-   - Set environment variables: `APP_ENV=production`, `LOG_FORMAT=json`, `DATABASE_URL=...`, `CORS_ORIGINS=["https://your-frontend-domain"]`, `STT_PROVIDER=faster_whisper`, `WHISPER_MODEL_SIZE=small` (or `base` for lower-RAM free tiers, or `STT_PROVIDER=gemini` with `GEMINI_API_KEY=...` on constrained 512 MB instances).
-   - `docker-entrypoint.sh` automatically runs `alembic upgrade head` before booting `uvicorn`.
-3. Deploy `frontend/` (either `frontend/Dockerfile` with `nginx.conf`, or static build on Vercel/Cloudflare Pages):
-   - Set `VITE_API_BASE_URL=https://your-backend-domain/api/v1`
-   - Set `VITE_WS_BASE_URL=wss://your-backend-domain/api/v1`
-   - Ensure HTTPS is enabled so browsers allow microphone access (`navigator.mediaDevices.getUserMedia`).
+### Option A: Vercel (Frontend + FastAPI Fluid Compute) + Neon PostgreSQL
+1. Provision a free **PostgreSQL** database on Neon and run `alembic upgrade head` using your `postgresql+asyncpg://USER:PASSWORD@HOST:5432/DBNAME?ssl=require` DSN (direct non-pooled hostname recommended for `asyncpg` + migrations).
+2. Deploy `backend/` on **Vercel** (**Root Directory:** `backend`, **Application Preset:** `FastAPI`):
+   - Vercel uses `pyproject.toml` + `uv.lock` (`[tool.uv] package = false`) and detects `app/main.py` (`app`).
+   - Set environment variables: `APP_ENV=production`, `DEBUG=false`, `LOG_FORMAT=json`, `DATABASE_URL=...`, `STT_PROVIDER=gemini`, `GEMINI_API_KEY=...`, `GEMINI_LIVE_MODEL=gemini-3.5-flash-lite`, and `CORS_ORIGINS=["https://your-frontend-domain"]`.
+3. Deploy `frontend/` on **Vercel** (**Root Directory:** `frontend`, **Framework Preset:** `Vite`):
+   - Set `VITE_API_BASE_URL=https://your-backend-domain/api/v1` and `VITE_WS_BASE_URL=wss://your-backend-domain/api/v1`.
+   - Ensure `CORS_ORIGINS` on the backend includes your deployed `https://` frontend URL, then redeploy the backend.
+
+### Option B: Docker / Render / Railway / Fly.io + Managed PostgreSQL
+1. Deploy `backend/Dockerfile` (`docker-entrypoint.sh` automatically runs `alembic upgrade head` before booting `uvicorn` with WebSocket keepalive flags):
+   - Use `STT_PROVIDER=faster_whisper` (`WHISPER_MODEL_SIZE=small`, `WHISPER_DEVICE=cpu`, `WHISPER_COMPUTE_TYPE=int8`) on hosts with ≥ 2 GB RAM, or `STT_PROVIDER=gemini` (`GEMINI_LIVE_MODEL=gemini-3.5-flash-lite`) on 512 MB free instances.
+2. Deploy `frontend/` (`frontend/Dockerfile` with `nginx.conf` WebSocket proxy, or static build on Vercel/Cloudflare Pages) over HTTPS so browsers allow microphone access (`navigator.mediaDevices.getUserMedia`).
