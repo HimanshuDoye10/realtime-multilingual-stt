@@ -31,9 +31,9 @@ export function DeleteConfirmModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-modal-title"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md animate-[fade-up_0.2s_ease-out_both]"
     >
-      <div className="w-full max-w-md rounded-2xl border border-rose-500/30 bg-slate-900 p-5 shadow-2xl">
+      <div className="w-full max-w-md animate-scale-in rounded-2xl border border-rose-500/30 bg-slate-900/95 p-5 shadow-2xl shadow-black/60">
         <div className="mb-3 flex items-center gap-3 text-rose-400">
           <AlertTriangle className="h-5 w-5 shrink-0" />
           <h2 id="delete-modal-title" className="text-base font-semibold text-white">

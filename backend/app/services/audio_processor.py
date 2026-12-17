@@ -152,6 +152,35 @@ class StreamingAudioBuffer:
         """Most recent incoming chunk RMS level."""
         return self._last_rms
 
+    @property
+    def total_samples(self) -> int:
+        """Absolute number of samples received during the session."""
+        return self._total_samples
+
+    @property
+    def window_start_sample(self) -> int:
+        """Absolute session sample index where the current rolling buffer begins."""
+        return self._window_start_sample
+
+    @property
+    def has_pending_speech(self) -> bool:
+        """True when speech-level audio arrived since the last inference pass."""
+        return self._speech_detected_since_emit
+
+    def trim_before(self, absolute_sample: int) -> None:
+        """Drop buffered audio before an absolute session sample index.
+
+        Unlike `clear_window`, this keeps audio that arrived after the cut point
+        (e.g. while an inference pass was running) and pending-speech state.
+        """
+        cut = min(max(absolute_sample, self._window_start_sample), self._total_samples)
+        drop = cut - self._window_start_sample
+        if drop <= 0:
+            return
+        self._buffer = self._buffer[drop:].copy()
+        self._window_start_sample = cut
+        self._unprocessed_samples = min(self._unprocessed_samples, self._buffer.size)
+
     def append_samples(self, samples: np.ndarray) -> float:
         """Append mono float32 samples, enforcing rolling max-window bounds."""
         if samples.size == 0:

@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     MAX_AUDIO_CHUNK_BYTES: int = Field(default=262144, ge=1024, le=5_242_880)
     MAX_SESSION_DURATION_SECONDS: int = Field(default=600, ge=10, le=7200)
     MIN_AUDIO_WINDOW_SECONDS: float = Field(default=1.0, ge=0.25, le=10.0)
-    TRANSCRIPTION_INTERVAL_SECONDS: float = Field(default=1.5, ge=0.5, le=15.0)
+    TRANSCRIPTION_INTERVAL_SECONDS: float = Field(default=1.0, ge=0.5, le=15.0)
     SILENCE_RMS_THRESHOLD: float = Field(default=0.008, ge=0.0, le=0.5)
 
     @field_validator("API_V1_PREFIX")

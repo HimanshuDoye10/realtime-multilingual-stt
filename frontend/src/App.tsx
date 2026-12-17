@@ -169,7 +169,7 @@ export function App() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+    <div className="flex min-h-screen flex-col text-slate-100">
       <HeaderStatusBar
         readiness={readiness}
         readinessError={readinessError}
@@ -187,7 +187,7 @@ export function App() {
           />
         </div>
 
-        <div className="lg:col-span-7">
+        <div className="flex flex-col lg:col-span-7">
           <HistoryDashboard
             records={records}
             pagination={pagination}
@@ -219,6 +219,10 @@ export function App() {
           />
         </div>
       </main>
+
+      <footer className="mx-auto w-full max-w-7xl px-4 pb-6 text-center text-[11px] text-slate-600 sm:px-6">
+        Real-time streaming over WebSocket · FastAPI · PostgreSQL · React
+      </footer>
 
       {selectedModal && (
         <ViewEditTranscriptModal

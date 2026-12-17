@@ -170,7 +170,10 @@ class TestWebSocketTranscribe:
                 ws.send_bytes(_pcm16_speech(0.8))
                 partial1 = ws.receive_json()
                 assert partial1["type"] == "partial"
-                assert "नमस्ते team" in partial1["interim_text"]
+                assert "नमस्ते team" in partial1["full_text"]
+                # Finished segments commit immediately; only the open phrase stays interim.
+                assert "नमस्ते team" in partial1["committed_text"]
+                assert "live transcription" in partial1["interim_text"]
                 assert partial1["detected_languages"] == ["hi", "en"]
 
                 # Silence pause >= 1.2s commits first sentence into committed_text

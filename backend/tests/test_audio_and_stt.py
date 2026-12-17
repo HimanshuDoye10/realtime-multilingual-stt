@@ -165,6 +165,89 @@ class TestFasterWhisperProvider:
         assert result.is_final is True
         assert result.provider == "faster_whisper"
 
+    async def test_auto_language_uses_single_encoder_pass_and_fast_partials(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class FakeCT2Whisper:
+            is_multilingual = True
+
+            def detect_language(self, encoder_output: Any) -> list[list[tuple[str, float]]]:
+                return [[("<|hi|>", 0.91), ("<|en|>", 0.06)]]
+
+        class FakeWhisperModel:
+            def __init__(self) -> None:
+                self.model = FakeCT2Whisper()
+
+            def transcribe(self, audio: np.ndarray, **kwargs: Any) -> tuple[list[Any], Any]:
+                captured.append(kwargs)
+                # Real faster-whisper detects the language per segment from the same
+                # encoder output when multilingual=True.
+                if kwargs.get("multilingual"):
+                    self.model.detect_language(None)
+                segments = [
+                    SimpleNamespace(
+                        start=0.0, end=1.2, text=" नमस्ते दोस्तों ", seek=0,
+                        avg_logprob=-0.1, no_speech_prob=0.02,
+                    )
+                ]
+                return segments, SimpleNamespace(
+                    language=kwargs["language"], language_probability=1.0
+                )
+
+        provider = FasterWhisperProvider(
+            _make_settings(WHISPER_BEAM_SIZE=3), model=FakeWhisperModel()
+        )
+        audio = np.full(16000, 0.1, dtype=np.float32)
+
+        partial = await provider.transcribe_audio(audio, is_final=False)
+        final = await provider.transcribe_audio(audio, is_final=True)
+
+        # A concrete language skips faster-whisper's separate detect_language() encode.
+        assert captured[0]["language"] is not None
+        assert captured[0]["multilingual"] is True
+        assert partial.language == "hi"
+        assert partial.detected_languages == ["hi"]
+        assert partial.language_probability == 0.91
+        assert partial.segments[0].language == "hi"
+        # Greedy decoding for live partials, configured beam for the final pass.
+        assert captured[0]["beam_size"] == 1
+        assert captured[1]["beam_size"] == 3
+        assert final.language == "hi"
+
+    async def test_live_partials_bound_decoding_cost(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class LoopingModel:
+            def transcribe(self, audio: np.ndarray, **kwargs: Any) -> tuple[list[Any], Any]:
+                captured.append(kwargs)
+                # Audio cut mid-word makes Whisper loop on a syllable (seen with Hindi).
+                segments = [
+                    SimpleNamespace(
+                        start=0.0, end=4.0, seek=0,
+                        text=" नमस्ते दोस्तों आपका स्वाग़्ट्ट्ट्ट्ट्ट्ट्ट्ट्ट्ट्ट",
+                        avg_logprob=-0.4, no_speech_prob=0.02,
+                    )
+                ]
+                return segments, SimpleNamespace(language="hi", language_probability=0.9)
+
+        provider = FasterWhisperProvider(_make_settings(), model=LoopingModel())
+        four_seconds = np.full(16000 * 4, 0.1, dtype=np.float32)
+
+        partial = await provider.transcribe_audio(four_seconds, language="hi", is_final=False)
+        await provider.transcribe_audio(four_seconds, language="hi", is_final=True)
+
+        live, final = captured
+        # No temperature-fallback retries for throwaway live previews...
+        assert live["temperature"] == 0.0
+        # ...and the decoder can't run away far past what 4s of speech could contain.
+        assert 40 <= live["max_new_tokens"] <= 120
+        # The final pass may retry once or twice for quality, still bounded.
+        assert len(final["temperature"]) > 1
+        assert final["max_new_tokens"] <= 400
+        # Repetition-loop garbage is trimmed from the hypothesis.
+        assert partial.text == "नमस्ते दोस्तों आपका स्वाग़"
+        assert partial.segments[0].text == "नमस्ते दोस्तों आपका स्वाग़"
+
     async def test_wraps_inference_exceptions_as_stt_processing_error(self) -> None:
         class BrokenModel:
             def transcribe(self, audio: np.ndarray, **kwargs: Any) -> tuple[list[Any], Any]:

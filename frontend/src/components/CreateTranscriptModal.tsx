@@ -54,9 +54,9 @@ export function CreateTranscriptModal({ onClose, onCreate }: CreateTranscriptMod
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-modal-title"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md animate-[fade-up_0.2s_ease-out_both]"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
+      <div className="w-full max-w-lg animate-scale-in rounded-2xl border border-white/10 bg-slate-900/95 shadow-2xl shadow-black/60 ring-1 ring-white/5">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <h2 id="create-modal-title" className="text-base font-semibold text-white">
             Create Manual Transcription
