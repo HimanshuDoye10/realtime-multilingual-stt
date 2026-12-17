@@ -25,7 +25,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
           <div
             key={toast.id}
             role="status"
-            className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-lg backdrop-blur-md ${
+            className={`animate-slide-in flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-2xl shadow-black/40 backdrop-blur-xl ${
               isSuccess
                 ? "border-emerald-500/40 bg-emerald-950/90 text-emerald-100"
                 : "border-rose-500/40 bg-rose-950/90 text-rose-100"

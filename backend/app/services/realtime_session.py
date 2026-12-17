@@ -53,10 +53,21 @@ def _resolve_primary_language(
 
 
 class RealtimeTranscriptionSession:
-    """Coordinates rolling audio buffering, pause commitment, and STT calls."""
+    """Coordinates rolling audio buffering, pause commitment, and STT calls.
+
+    Commit strategy (keeps the live window short so each STT pass stays fast and
+    no audio is ever silently dropped):
+      * after every pass, all but the last returned segment are complete and get
+        committed; the buffer is trimmed to the end of the last committed segment
+      * a natural pause commits everything once the pass has covered the speech
+      * a window longer than MAX_ACTIVE_WINDOW_SECONDS is force-committed
+    """
 
     PAUSE_COMMIT_SECONDS = 1.2
-    MAX_ACTIVE_WINDOW_SECONDS = 16.0
+    # Hindi output often arrives as one long segment (no early commits) and costs ~3x
+    # the decoder tokens of English, so the live window is capped tightly.
+    MAX_ACTIVE_WINDOW_SECONDS = 6.0
+    SILENCE_PREROLL_SECONDS = 0.5
 
     def __init__(
         self,
@@ -84,6 +95,7 @@ class RealtimeTranscriptionSession:
         self._interim_segments: list[STTSegment] = []
         self._interim_languages: list[str] = []
         self._silence_duration_seconds: float = 0.0
+        self._force_pass: bool = False
         self._infer_lock = asyncio.Lock()
 
     @property
@@ -97,7 +109,7 @@ class RealtimeTranscriptionSession:
             max_chunk_bytes=self.settings.MAX_AUDIO_CHUNK_BYTES,
             min_window_seconds=self.settings.MIN_AUDIO_WINDOW_SECONDS,
             transcription_interval_seconds=self.settings.TRANSCRIPTION_INTERVAL_SECONDS,
-            max_window_seconds=20.0,
+            max_window_seconds=30.0,
             silence_rms_threshold=self.settings.SILENCE_RMS_THRESHOLD,
         )
 
@@ -141,7 +153,27 @@ class RealtimeTranscriptionSession:
             for seg in result.segments
         ]
 
-    def _commit_current_interim(self, *, keep_tail_seconds: float = 0.25) -> None:
+    def _seconds_to_sample(self, seconds: float) -> int:
+        return int(round(seconds * self.sample_rate))
+
+    def _silence_started_at_sample(self) -> int:
+        """Absolute sample index where the current run of silence began."""
+        return self._buffer.total_samples - self._seconds_to_sample(
+            self._silence_duration_seconds
+        )
+
+    def _trim_to_preroll(self) -> None:
+        """Drop buffered silence, keeping a short pre-roll before the next utterance."""
+        preroll = self._seconds_to_sample(self.SILENCE_PREROLL_SECONDS)
+        self._buffer.trim_before(self._buffer.total_samples - preroll)
+
+    def _set_interim(self, result: STTResult, segments: list[STTSegment]) -> None:
+        self._interim_text = result.text.strip()
+        self._interim_segments = segments
+        self._interim_languages = list(result.detected_languages)
+
+    def _commit_current_interim(self) -> None:
+        """Move the interim hypothesis into committed text (buffer is trimmed by caller)."""
         if self._interim_text:
             self._committed_parts.append(self._interim_text)
             self._committed_segments.extend(self._interim_segments)
@@ -152,8 +184,60 @@ class RealtimeTranscriptionSession:
         self._interim_text = ""
         self._interim_segments = []
         self._interim_languages = []
-        self._silence_duration_seconds = 0.0
-        self._buffer.clear_window(keep_tail_seconds=keep_tail_seconds)
+
+    def _commit_segments(self, segments: list[STTSegment]) -> None:
+        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        if not text:
+            return
+        self._committed_parts.append(text)
+        self._committed_segments.extend(segments)
+        self._detected_languages = _merge_languages(
+            self._detected_languages,
+            [seg.language for seg in segments if seg.language],
+        )
+
+    def _apply_partial_result(
+        self,
+        result: STTResult,
+        *,
+        offset_seconds: float,
+        window_end_sample: int,
+        window_seconds: float,
+    ) -> None:
+        """Update interim text from one pass and commit whatever is now final."""
+        segments = self._offset_segments(result, offset_seconds)
+        has_text = bool(result.text.strip())
+        if has_text:
+            self._set_interim(result, segments)
+
+        # Speaker paused and this pass already covered all of the speech.
+        if (
+            self._silence_duration_seconds >= self.PAUSE_COMMIT_SECONDS
+            and self._silence_started_at_sample() <= window_end_sample
+        ):
+            self._commit_current_interim()
+            self._trim_to_preroll()
+            return
+
+        if not has_text:
+            return
+
+        if len(segments) >= 2:
+            # Every segment but the last is a finished sentence/phrase: commit it and
+            # cut the audio there so the next pass only re-reads the open phrase.
+            done, last = segments[:-1], segments[-1]
+            self._commit_segments(done)
+            self._interim_text = last.text.strip()
+            self._interim_segments = [last]
+            self._interim_languages = (
+                [last.language] if last.language else list(result.detected_languages)
+            )
+            self._buffer.trim_before(self._seconds_to_sample(done[-1].end))
+        elif window_seconds >= self.MAX_ACTIVE_WINDOW_SECONDS:
+            # One very long phrase: commit it and keep only audio Whisper hasn't covered.
+            cut = self._seconds_to_sample(segments[-1].end) if segments else window_end_sample
+            self._commit_current_interim()
+            self._buffer.trim_before(min(cut, window_end_sample))
 
     def current_snapshot(self) -> dict[str, object]:
         """Build combined committed + interim transcript state for partial events."""
@@ -197,24 +281,35 @@ class RealtimeTranscriptionSession:
         else:
             self._silence_duration_seconds = 0.0
 
-        # Commit finished utterance when inference is idle on natural pause or long window
-        if self._interim_text and not self._infer_lock.locked():
-            if self._silence_duration_seconds >= self.PAUSE_COMMIT_SECONDS:
-                self._commit_current_interim(keep_tail_seconds=0.0)
+        # Pause handling while no pass is running (in-pass commits cover the busy case).
+        if (
+            not self._infer_lock.locked()
+            and self._silence_duration_seconds >= self.PAUSE_COMMIT_SECONDS
+        ):
+            if self._buffer.has_pending_speech:
+                # Words were spoken after the last pass: transcribe them before committing.
+                self._force_pass = True
+                return None, True
+            if self._interim_text:
+                self._commit_current_interim()
+                self._trim_to_preroll()
                 return self.current_snapshot(), False
-            if self._buffer.window_duration_seconds >= self.MAX_ACTIVE_WINDOW_SECONDS:
-                self._commit_current_interim(keep_tail_seconds=0.25)
-                return self.current_snapshot(), False
+            self._trim_to_preroll()
+            return None, False
 
         return None, self._buffer.should_emit_partial()
 
     async def run_pending_transcription(self) -> dict[str, object] | None:
         """Run one non-blocking STT inference pass on the buffered window if due."""
         async with self._infer_lock:
-            if not self._buffer.should_emit_partial():
+            if not (self._force_pass or self._buffer.should_emit_partial()):
                 return None
+            self._force_pass = False
 
             window_audio, offset = self._buffer.get_window_audio()
+            if window_audio.size == 0:
+                return None
+            window_end_sample = self._buffer.window_start_sample + window_audio.size
             self._buffer.mark_processed()
 
             result = await self.stt_provider.transcribe_audio(
@@ -224,11 +319,12 @@ class RealtimeTranscriptionSession:
                 is_final=False,
             )
 
-            if result.text:
-                self._interim_text = result.text
-                self._interim_segments = self._offset_segments(result, offset)
-                self._interim_languages = result.detected_languages
-
+            self._apply_partial_result(
+                result,
+                offset_seconds=offset,
+                window_end_sample=window_end_sample,
+                window_seconds=window_audio.size / float(self.sample_rate),
+            )
             return self.current_snapshot()
 
     async def process_audio_chunk(self, chunk: bytes) -> dict[str, object] | None:
@@ -246,22 +342,20 @@ class RealtimeTranscriptionSession:
             window_audio, offset = self._buffer.get_window_audio()
             min_final_samples = int(self.sample_rate * 0.2)
 
-            if window_audio.size >= min_final_samples and (
-                np.sqrt(np.mean(np.square(window_audio, dtype=np.float64)))
-                >= self.settings.SILENCE_RMS_THRESHOLD * 0.5
-            ):
+            # Only re-transcribe if speech arrived after the last pass; otherwise the
+            # current interim already covers it and Stop returns immediately.
+            if self._buffer.has_pending_speech and window_audio.size >= min_final_samples:
                 result = await self.stt_provider.transcribe_audio(
                     window_audio,
                     sample_rate=self.sample_rate,
                     language=self.language,
                     is_final=True,
                 )
-                if result.text:
-                    self._interim_text = result.text
-                    self._interim_segments = self._offset_segments(result, offset)
-                    self._interim_languages = result.detected_languages
+                if result.text.strip():
+                    self._set_interim(result, self._offset_segments(result, offset))
 
-            self._commit_current_interim(keep_tail_seconds=0.0)
+            self._commit_current_interim()
+            self._buffer.clear_window()
             full_text = " ".join(self._committed_parts).strip()
 
             return SessionOutcome(

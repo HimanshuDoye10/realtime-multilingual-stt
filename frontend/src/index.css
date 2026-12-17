@@ -1,5 +1,77 @@
 @import "tailwindcss";
 
+@theme {
+  --animate-fade-up: fade-up 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-scale-in: scale-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-slide-in: slide-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-ring: ring-pulse 1.8s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+  --animate-caret: caret-blink 1s steps(1) infinite;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes scale-in {
+    from {
+      opacity: 0;
+      transform: scale(0.96) translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes ring-pulse {
+    0% {
+      transform: scale(1);
+      opacity: 0.55;
+    }
+    100% {
+      transform: scale(1.75);
+      opacity: 0;
+    }
+  }
+
+  @keyframes caret-blink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      background-position: -200% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
+  }
+}
+
 @layer base {
   body {
     font-family:
@@ -11,5 +83,81 @@
       BlinkMacSystemFont,
       "Segoe UI",
       sans-serif;
+    background-color: #050816;
+    background-image:
+      radial-gradient(60rem 40rem at 10% -10%, rgb(99 102 241 / 0.16), transparent 60%),
+      radial-gradient(50rem 36rem at 100% 0%, rgb(217 70 239 / 0.1), transparent 60%),
+      radial-gradient(40rem 30rem at 50% 110%, rgb(16 185 129 / 0.07), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    background: rgb(99 102 241 / 0.35);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(129 140 248 / 0.8);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(71 85 105 / 0.6) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgb(71 85 105 / 0.6);
+    border-radius: 999px;
+  }
+
+  select {
+    color-scheme: dark;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    border: 1px solid rgb(148 163 184 / 0.12);
+    background: linear-gradient(180deg, rgb(15 23 42 / 0.82), rgb(2 6 23 / 0.78));
+    box-shadow:
+      0 1px 0 0 rgb(255 255 255 / 0.04) inset,
+      0 24px 48px -24px rgb(0 0 0 / 0.6);
+    backdrop-filter: blur(14px);
+  }
+
+  .text-gradient {
+    background: linear-gradient(90deg, #a5b4fc, #e879f9 55%, #67e8f9);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .shimmer-text {
+    background: linear-gradient(
+      90deg,
+      rgb(100 116 139) 0%,
+      rgb(203 213 225) 50%,
+      rgb(100 116 139) 100%
+    );
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: var(--animate-shimmer);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
