@@ -240,7 +240,20 @@ async def websocket_transcribe(websocket: WebSocket) -> None:
                     save_requested = (
                         stop_cmd.save if stop_cmd.save is not None else session.auto_save
                     )
-                    outcome = await session.finalize()
+                    try:
+                        outcome = await session.finalize()
+                    except AppError as exc:
+                        err = WSErrorEvent(
+                            session_id=session.session_id,
+                            code=exc.code,
+                            message=exc.message,
+                            recoverable=False,
+                        )
+                        await send_event(err.model_dump(mode="json"))
+                        finalized = True
+                        await websocket.close(code=1011)
+                        break
+
                     finalized = True
 
                     final_evt = WSFinalTranscriptEvent(
